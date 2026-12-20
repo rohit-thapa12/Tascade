@@ -1,0 +1,12 @@
+$kind: http-request
+url: "{{baseUrl}}/api/tasks?completed=false"
+method: GET
+queryParams:
+  completed: "false"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('Status is 200', () => pm.response.to.have.status(200));
+      pm.test('No pending tasks', () => pm.expect(pm.response.json()).to.eql([]));
+    language: text/javascript
+order: 6000

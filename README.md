@@ -12,13 +12,14 @@ Express serves both the pages and the API from one address.
 
 You need Node.js 22.9 or newer and a MongoDB server. [DATABASE_SETUP.md](DATABASE_SETUP.md) covers local MongoDB and Atlas.
 
-1. Install the dependencies:
+1. Open the backend folder and install the dependencies:
 
    ```
+   cd backend
    npm install
    ```
 
-2. Copy `.env.example` to `.env`. In `.env`, set `SESSION_SECRET` to the output of:
+2. In `backend`, copy `.env.example` to `.env`. Set `JWT_SECRET` to the output of:
 
    ```
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -30,13 +31,13 @@ You need Node.js 22.9 or newer and a MongoDB server. [DATABASE_SETUP.md](DATABAS
    npm start
    ```
 
-`npm run dev` does the same and restarts when a server file changes.
+The backend also serves the frontend, so there is nothing else to start. `npm run dev` does the same and restarts when a server file changes.
 
 ## Features
 
 - **Accounts:** register, log in, log out, edit name and email, change password.
 - **Tasks:** title, description, due date, priority, tags, project and checklist. Create, edit, duplicate, complete, reopen and delete.
-- **Views:** Inbox, Today, Upcoming, Overdue, All tasks and one per project, each with search, sorting, a status filter and counters.
+- **Views:** task grids for Inbox, Today, Upcoming, Overdue, All tasks and one per project, each with search, sorting, a status filter and counters.
 - **Bulk actions:** press **Select** to complete, reopen or delete several tasks.
 - **Repeating tasks:** daily or weekly. Completing one creates the next.
 - **Themes:** light, dark or system, saved to your profile.
@@ -45,17 +46,25 @@ You need Node.js 22.9 or newer and a MongoDB server. [DATABASE_SETUP.md](DATABAS
 ## Project structure
 
 ```
-server.js             Reads the settings, connects to MongoDB, starts Express
-src/app.js            Builds the Express app
-src/config/           Database connection
-src/models/           Mongoose schemas: User, Project, Task
-src/routes/           URL to controller mapping
-src/controllers/      Request handling
-src/middleware/       Login check, CSRF, rate limiting, error handling
-src/validation.js     Rules for every body, query string and ID
-public/               The website
-test/                 Automated tests
-postman/              Postman collection
+frontend/                 The website
+  index.html              All screens: login, register, dashboard, profile
+  css/                    Styles
+  js/api.js               Every API call, and the login token
+  js/app.js               Login, route protection, projects, profile
+  js/tasks.js             The task grid and editor
+backend/                  The REST API
+  server.js               Reads the settings, connects to MongoDB, starts Express
+  src/app.js              Builds the Express app
+  src/tokens.js           Creates and checks JWTs
+  src/config/             Database connection
+  src/models/             Mongoose schemas: User, Project, Task
+  src/routes/             URL to controller mapping
+  src/controllers/        Request handling
+  src/middleware/         Login check, rate limiting, error handling
+  src/validation.js       Rules for every body, query string and ID
+  test/                   Automated tests
+postman/                  Postman collection
+DATABASE_SETUP.md         Database, environment variables and connection proof
 ```
 
 ## How it works
@@ -82,30 +91,43 @@ MongoDB stores each document's key as an ObjectId called `_id`. The API always c
 
 The next task is due 1 or 7 days after the completed task's due date. Each occurrence can create only one successor, enforced by a unique database index. Reopening a task keeps its successor. To end a series, delete the next task or set Repeat to Never.
 
+### Login tokens (JWT)
+
+1. Registering or logging in returns a JWT that lasts 15 minutes. The page keeps it in memory and sends it with every request as `Authorization: Bearer <token>`.
+2. The same response sets an HttpOnly cookie with a second JWT that lasts 7 days. Scripts cannot read it, and the API accepts it only at `POST /api/auth/refresh`, which returns a new 15-minute token. The page calls this when it opens and when a token expires, so refreshing the page keeps you logged in.
+3. Without a valid login, every address leads to `#/login`.
+
+Both tokens are signed with `JWT_SECRET`. Logging out deletes the cookie and the token in memory. A token copied before logout stays valid until it expires.
+
 ### Security
 
-- Passwords are hashed with bcrypt. Sessions are stored in MongoDB and last 7 days.
-- The session cookie is HTTP-only and SameSite=Lax, and also Secure when `NODE_ENV=production`. Production therefore needs HTTPS.
-- Login creates a new session ID. Logout deletes the session. A password change logs out all other devices.
+- Passwords are hashed with bcrypt.
+- The cookie is HttpOnly and SameSite=Strict, and also Secure when `NODE_ENV=production`. Production therefore needs HTTPS.
+- The cookie alone gives no access to tasks, so another website cannot act for a logged-in user.
+- A password change makes the tokens of all other devices invalid.
 - After 20 failed password checks, or 20 registration attempts, in 15 minutes, an IP address gets a 429 response. Counts are kept in memory, so they reset on restart.
+
+### Loading and errors
+
+- While a view loads, placeholder cards stand in for the tasks.
+- A deleted task leaves the grid only after the server has confirmed the deletion.
+- A failed request shows an error message and changes nothing on the page.
 
 ## API
 
-Every route starts with `/api` and uses JSON. All routes need a login, except `csrf`, `register` and `login`.
-
-**CSRF token:** every POST, PATCH and DELETE needs an `X-CSRF-Token` header. Get the first token from `GET /api/auth/csrf`. Registering or logging in returns a new one to use from then on.
+Every route starts with `/api` and uses JSON. All routes except `register`, `login` and `refresh` need the header `Authorization: Bearer <token>`.
 
 ### Accounts
 
 | Method | Route | Body | Success |
 | --- | --- | --- | --- |
-| GET | `/api/auth/csrf` | | 200 `{ csrfToken }` |
-| POST | `/api/auth/register` | `name`, `email`, `password`, `confirmPassword` | 201 `{ user, csrfToken }` |
-| POST | `/api/auth/login` | `email`, `password` | 200 `{ user, csrfToken }` |
+| POST | `/api/auth/register` | `name`, `email`, `password`, `confirmPassword` | 201 `{ user, token }` |
+| POST | `/api/auth/login` | `email`, `password` | 200 `{ user, token }` |
+| POST | `/api/auth/refresh` | | 200 `{ user, token }`, or 204 without a cookie |
 | POST | `/api/auth/logout` | | 204 |
-| GET | `/api/auth/me` | | 200 `{ user, csrfToken }` |
+| GET | `/api/auth/me` | | 200 `{ user }` |
 | PATCH | `/api/auth/me` | any of `name`, `email`, `theme`; a new `email` also needs `currentPassword` | 200 `{ user }` |
-| POST | `/api/auth/password` | `currentPassword`, `password`, `confirmPassword` | 204 |
+| POST | `/api/auth/password` | `currentPassword`, `password`, `confirmPassword` | 200 `{ user, token }` |
 
 A user looks like `{ id, name, email, theme, createdAt, updatedAt }`. Passwords need at least 8 characters.
 
@@ -168,8 +190,7 @@ The bulk body is `{ "action": "complete" | "reopen" | "delete", "ids": ["..."] }
 | Status | Meaning |
 | --- | --- |
 | 400 | Invalid input, including unknown fields and a wrong current password |
-| 401 | Not logged in, or wrong login details |
-| 403 | Missing or outdated CSRF token |
+| 401 | Missing, invalid or expired token, or wrong login details |
 | 404 | Not found, or owned by another user |
 | 409 | Email already registered |
 | 413 | Request body larger than 100 KB |
@@ -180,7 +201,7 @@ The bulk body is `{ "action": "complete" | "reopen" | "delete", "ids": ["..."] }
 
 ### Automated tests
 
-With MongoDB running:
+With MongoDB running, in `backend`:
 
 ```
 npm test
@@ -192,7 +213,7 @@ Each run creates a database named `tascade_test_<random>` and drops it at the en
 
 1. Start the app.
 2. In Postman, choose **Import** and select `postman/Tascade.postman_collection.json`.
-3. Run the whole collection in order. It registers a new test account, and the cookie jar keeps you logged in.
+3. Run the whole collection in order. It registers a new test account, and sends its token with every request.
 
 If the app uses another address, change the collection's `baseUrl` variable. To send single requests, first run the **1. Log in** folder.
 
@@ -208,3 +229,4 @@ If the app uses another address, change the collection's `baseUrl` variable. To 
 8. Use only the keyboard: Tab, Enter, Space, and Escape to close dialogs.
 9. Turn on "reduce motion" in your system settings. Nothing slides or fades.
 10. Log out and press Back. Your tasks are not shown.
+11. While logged out, open http://localhost:4100/#/today. You are sent to the login page.
